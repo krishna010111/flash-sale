@@ -1,0 +1,90 @@
+# order-api: the shop's REST API. Rendered by scripts/deploy.sh (envsubst).
+# Simulation switches (kubectl -n api set env deploy/order-api ...):
+#   CHECKOUT_MODE=naive|atomic         simulation 1 (oversell)
+#   DB_POOL_SIZE / DB_POOL_MIN_IDLE    simulation 3 (connection budget)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-api
+  namespace: api
+  labels: { app: order-api }
+spec:
+  replicas: 1                       # the HPA below owns this (1..2)
+  selector:
+    matchLabels: { app: order-api }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }   # 2 + 1 surge = 3 = the namespace cap
+  template:
+    metadata:
+      labels: { app: order-api }
+    spec:
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: api
+          image: ${IMAGE}
+          ports: [{ containerPort: 8080 }]
+          env:
+            - { name: SPRING_PROFILES_ACTIVE, value: api }
+            - { name: DB_URL, value: "${DB_URL}" }
+            - { name: DB_USER, value: shop }
+            - { name: KAFKA_BOOTSTRAP, value: "${KAFKA_BOOTSTRAP}" }
+            - { name: SNS_TOPIC_ARN, value: "${SNS_TOPIC_ARN}" }
+            - { name: AWS_REGION, value: "${AWS_REGION}" }
+            - { name: CHECKOUT_MODE, value: "${CHECKOUT_MODE}" }
+            - { name: DB_POOL_SIZE, value: "${DB_POOL_SIZE}" }
+            - { name: DB_POOL_MIN_IDLE, value: "${DB_POOL_MIN_IDLE}" }
+            - { name: JWT_ACCESS_KEY, value: /keys/access.pem }
+            - { name: JWT_ID_KEY, value: /keys/id.pem }
+          # DB_PASSWORD and the lab's AWS keys (naive: they can do anything the lab user can;
+          # IRSA would give this pod its own narrow role).
+          envFrom:
+            - secretRef: { name: app-secrets }
+          volumeMounts:
+            - { name: jwt-keys, mountPath: /keys, readOnly: true }
+          resources:
+            requests: { cpu: 150m, memory: 320Mi }
+            limits: { cpu: 250m, memory: 512Mi }
+          # A JVM at 250m CPU takes ~30-60 s to start: generous startup probe, then strict ones.
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }   # includes the DB
+            periodSeconds: 5
+      volumes:
+        - name: jwt-keys
+          secret: { secretName: jwt-keys, defaultMode: 0440 }
+---
+# Kong runs on EC2, outside the cluster, so order-api needs a load balancer inside the VPC:
+# an INTERNAL NLB. Route 53 gives it the fixed name api.flashsale.internal (make edge).
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-api
+  namespace: api
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    service.beta.kubernetes.io/aws-load-balancer-internal: "true"
+spec:
+  type: LoadBalancer
+  selector: { app: order-api }
+  ports:
+    - { port: 80, targetPort: 8080 }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: order-api
+  namespace: api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: order-api }
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }

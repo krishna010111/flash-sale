@@ -1,0 +1,71 @@
+#!/bin/bash
+# Data box user data (rendered by Terraform). One t3.medium running four containers:
+#   Kafka 4.3.1  single-node KRaft (no ZooKeeper), heap capped at 1 GB
+#   kafka-ui     the maintained kafbat fork, port 8080 (open only to admin_cidr)
+#   Postgres 18  max_connections=50 on purpose (simulation 3), shared_buffers 512 MB
+#   Redis 8.10   shared counters for Kong's rate limiting across the 3 Kong nodes
+# then loads the schema and the 1M-user seed. Progress: /var/log/cloud-init-output.log, and the
+# last lines reach the EC2 console output (`make data-status`).
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
+
+# Kafka advertises its private IP: pods reach it via data.flashsale.internal, which resolves to
+# that IP, and the client then reconnects to the advertised address.
+docker run -d --name kafka --restart unless-stopped -p 9092:9092 \
+  -e CLUSTER_ID=4L6g3nShT-eMCtK--X86sw \
+  -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+  -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+  -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://$IP:9092 \
+  -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+  -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+  -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+  -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+  -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+  -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+  -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+  -e KAFKA_NUM_PARTITIONS=3 \
+  -e KAFKA_HEAP_OPTS='-Xms1g -Xmx1g' \
+  apache/kafka:4.3.1
+
+docker run -d --name kafka-ui --restart unless-stopped -p 8080:8080 \
+  -e KAFKA_CLUSTERS_0_NAME=lab -e KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=$IP:9092 \
+  -e JAVA_OPTS='-Xmx256m' \
+  ghcr.io/kafbat/kafka-ui:v1.5.0
+
+# Postgres 18: the image keeps data under /var/lib/postgresql (changed in 18; mounting the old
+# /var/lib/postgresql/data path makes the container refuse to start).
+mkdir -p /data/pg
+docker run -d --name pg --restart unless-stopped -p 5432:5432 \
+  -e POSTGRES_PASSWORD='${postgres_password}' \
+  -v /data/pg:/var/lib/postgresql \
+  postgres:18 -c max_connections=50 -c shared_buffers=512MB
+
+# protected-mode off: no password, so the security group (VPC only) is the only guard. Fine for
+# a lab; a real one gets AUTH/ACLs and TLS (or a managed Redis).
+docker run -d --name redis --restart unless-stopped -p 6379:6379 \
+  redis:8.10-alpine redis-server --protected-mode no --save "" --appendonly no
+
+until docker exec pg pg_isready -U postgres; do sleep 2; done
+sleep 3
+
+mkdir -p /opt/flashsale
+cat > /opt/flashsale/schema.sql <<'SQL'
+${schema_sql}
+SQL
+cat > /opt/flashsale/seed.sql <<'SQL'
+${seed_sql}
+SQL
+
+if [ ! -f /var/local/flashsale-seeded ]; then
+  docker exec -i pg psql -U postgres -v ON_ERROR_STOP=1 -v shop_password='${shop_password}' < /opt/flashsale/schema.sql
+  docker exec -i pg psql -U postgres -v ON_ERROR_STOP=1 < /opt/flashsale/seed.sql
+  touch /var/local/flashsale-seeded
+fi
+
+USERS=$(docker exec pg psql -U postgres -tAc 'SELECT count(*) FROM users')
+echo "FLASHSALE DATA BOX READY: users=$USERS kafka=$IP:9092 postgres=$IP:5432 redis=$IP:6379" | tee /dev/console

@@ -1,0 +1,4 @@
+# metrics-server 3.14.0: feeds `kubectl top` and the order-api HPA.
+resources:
+  requests: { cpu: 50m, memory: 100Mi }
+  limits: { cpu: 250m, memory: 256Mi }

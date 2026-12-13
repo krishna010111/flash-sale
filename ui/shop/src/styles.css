@@ -1,0 +1,8 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; background: #fafafa; }
+a { color: #0a58ca; text-decoration: none; }
+button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #bbb; background: #fff; cursor: pointer; }
+button.primary { background: #0a58ca; color: #fff; border-color: #0a58ca; }
+input { font: inherit; padding: 6px 10px; border: 1px solid #bbb; border-radius: 6px; }
+.brand { font-weight: 700; font-size: 1.2rem; color: #1d1d1f; }
+.error { color: #b00020; }

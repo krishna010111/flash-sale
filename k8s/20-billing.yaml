@@ -1,0 +1,74 @@
+# billing-worker: consumes SQS billing-q. KEDA scales it 0..3 on queue depth.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing-worker
+  namespace: sqs-workers
+  labels: { app: billing-worker }
+spec:
+  replicas: 0                       # KEDA owns this
+  selector:
+    matchLabels: { app: billing-worker }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }   # at 3 pods, a surge pod would be a 4th
+  template:
+    metadata:
+      labels: { app: billing-worker }
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: worker
+          image: ${IMAGE}
+          env:
+            - { name: SPRING_PROFILES_ACTIVE, value: billing }
+            - { name: DB_URL, value: "${DB_URL}" }
+            - { name: DB_USER, value: shop }
+            - { name: KAFKA_BOOTSTRAP, value: "${KAFKA_BOOTSTRAP}" }
+            - { name: BILLING_QUEUE_URL, value: "${BILLING_QUEUE_URL}" }
+            - { name: AWS_REGION, value: "${AWS_REGION}" }
+            - { name: DB_POOL_SIZE, value: "${DB_POOL_SIZE}" }
+            - { name: DB_POOL_MIN_IDLE, value: "${DB_POOL_MIN_IDLE}" }
+          envFrom:
+            - secretRef: { name: app-secrets }
+          resources:
+            requests: { cpu: 150m, memory: 320Mi }
+            limits: { cpu: 250m, memory: 512Mi }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 5
+---
+# KEDA reads the queue depth with the lab keys (same Secret). The right way in a real account:
+# an IRSA role for KEDA's operator and `podIdentity: { provider: aws }`.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: aws-keys
+  namespace: sqs-workers
+spec:
+  secretTargetRef:
+    - { parameter: awsAccessKeyID, name: app-secrets, key: AWS_ACCESS_KEY_ID }
+    - { parameter: awsSecretAccessKey, name: app-secrets, key: AWS_SECRET_ACCESS_KEY }
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: billing-worker
+  namespace: sqs-workers
+spec:
+  scaleTargetRef: { name: billing-worker }
+  pollingInterval: 10
+  cooldownPeriod: 45
+  minReplicaCount: 0
+  maxReplicaCount: 3
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef: { name: aws-keys }
+      metadata:
+        queueURL: "${BILLING_QUEUE_URL}"
+        awsRegion: "${AWS_REGION}"
+        queueLength: "20"            # target messages per pod (visible + in flight)

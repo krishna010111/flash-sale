@@ -1,0 +1,32 @@
+#!/bin/bash
+# Kong node user data (rendered by Terraform): Docker + Kong OSS 3.9 in DB-less mode.
+set -euxo pipefail
+dnf install -y docker
+systemctl enable --now docker
+mkdir -p /opt/kong
+cat > /opt/kong/kong.yml <<'KONG'
+${kong_config}
+KONG
+
+# --network host: Kong uses the instance's DNS resolver, so api.flashsale.internal and
+#   data.flashsale.internal (private zone) resolve.
+# TRUSTED_IPS + REAL_IP_HEADER: behind the ALB every request comes from the ALB's IP; this makes
+#   Kong use the client's IP from X-Forwarded-For (what rate limiting "by ip" should count).
+# One worker process: a t2.small has one vCPU.
+docker run -d --name kong --restart unless-stopped --network host \
+  -v /opt/kong:/kong:ro \
+  -e KONG_DATABASE=off \
+  -e KONG_DECLARATIVE_CONFIG=/kong/kong.yml \
+  -e KONG_PROXY_LISTEN=0.0.0.0:8000 \
+  -e KONG_STATUS_LISTEN=0.0.0.0:8100 \
+  -e KONG_ADMIN_LISTEN=127.0.0.1:8001 \
+  -e KONG_TRUSTED_IPS=0.0.0.0/0,::/0 \
+  -e KONG_REAL_IP_HEADER=X-Forwarded-For \
+  -e KONG_REAL_IP_RECURSIVE=on \
+  -e KONG_NGINX_WORKER_PROCESSES=1 \
+  -e KONG_PROXY_ACCESS_LOG=/dev/stdout \
+  -e KONG_PROXY_ERROR_LOG=/dev/stderr \
+  kong:3.9
+
+for i in $(seq 1 60); do curl -sf http://127.0.0.1:8100/status >/dev/null && break; sleep 2; done
+echo "FLASHSALE KONG READY: $(curl -s http://127.0.0.1:8100/status | head -c 200)" | tee /dev/console

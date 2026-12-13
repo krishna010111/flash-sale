@@ -1,0 +1,13 @@
+# One namespace per tier: the playground allows at most 3 pods per namespace, and each tier
+# scales to its own maximum (api 2, billing 3, analytics 3).
+apiVersion: v1
+kind: Namespace
+metadata: { name: api }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: sqs-workers }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: kafka-workers }

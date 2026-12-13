@@ -1,0 +1,65 @@
+# Every value that changes per lab or per simulation comes from an environment variable.
+spring:
+  application:
+    name: flash-sale
+  threads:
+    virtual:
+      enabled: true          # Java 21 virtual threads: cheap concurrency in a 250m pod
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/postgres}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:}
+    hikari:
+      # Simulation 3. Default 10 = Hikari's default; minimum-idle equal to it means every pod
+      # opens ALL its connections at start-up. The fix sets DB_POOL_SIZE=5, DB_POOL_MIN_IDLE=2.
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:${DB_POOL_SIZE:10}}
+      connection-timeout: 5000
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # delivery.timeout.ms must be >= linger.ms + request.timeout.ms, or the producer won't start.
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 30000
+        # If Kafka is down, send() waits this long for metadata instead of the default 60 s,
+        # so a broker outage slows checkout by seconds, not a minute per request.
+        max.block.ms: 5000
+    consumer:
+      group-id: analytics-group
+      auto-offset-reset: earliest
+
+server:
+  port: 8080
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          # A pod that can't get a database connection stops receiving traffic (simulation 3).
+          include: readinessState,db
+
+app:
+  # Simulation 1: naive = read stock, write back read-1 (lost update). atomic = conditional UPDATE.
+  checkout-mode: ${CHECKOUT_MODE:atomic}
+  jwt:
+    issuer: order-api
+    access-key-file: ${JWT_ACCESS_KEY:/keys/access.pem}
+    id-key-file: ${JWT_ID_KEY:/keys/id.pem}
+    access-ttl-minutes: 15
+  sns-topic-arn: ${SNS_TOPIC_ARN:}
+  billing-queue-url: ${BILLING_QUEUE_URL:}
+  # Simulation "Kafka lag": slow each event down so lag builds and KEDA scales analytics-worker.
+  analytics-delay-ms: ${ANALYTICS_DELAY_MS:0}
+  # bcrypt cost for NEW registrations. Seeded users carry their own cost in the hash.
+  bcrypt-cost: ${BCRYPT_COST:10}

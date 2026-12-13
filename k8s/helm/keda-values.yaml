@@ -1,0 +1,12 @@
+# KEDA 2.21.0. Chart defaults (e.g. a 1000Mi memory limit) break the playground's
+# 256m CPU / 512 Mi per-pod cap; these fit and worked in the 13 Dec lab.
+resources:
+  operator:
+    requests: { cpu: 50m, memory: 100Mi }
+    limits: { cpu: 250m, memory: 512Mi }
+  metricServer:
+    requests: { cpu: 50m, memory: 100Mi }
+    limits: { cpu: 250m, memory: 512Mi }
+  webhooks:
+    requests: { cpu: 50m, memory: 100Mi }
+    limits: { cpu: 250m, memory: 512Mi }
