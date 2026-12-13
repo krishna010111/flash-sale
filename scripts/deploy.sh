@@ -30,15 +30,31 @@ aws eks update-kubeconfig --region "$REGION" --name "$(out 10-eks cluster_name)"
 kubectl get nodes -o wide
 
 step "2/5 metrics-server $METRICS_SERVER_CHART_VERSION and KEDA $KEDA_CHART_VERSION"
-helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null 2>&1 || true
-helm repo add kedacore https://kedacore.github.io/charts >/dev/null 2>&1 || true
-retry helm repo update >/dev/null
-retry helm upgrade --install metrics-server metrics-server/metrics-server -n kube-system \
-  --version "$METRICS_SERVER_CHART_VERSION" -f k8s/helm/metrics-server-values.yaml --wait --timeout 5m
+# Charts come from charts/*.tgz when present. If GitHub downloads time out on your network, run
+# `scripts/cloudshell.sh charts` in CloudShell: it puts them in S3, and they are fetched from there.
+mkdir -p charts
+MS_CHART=charts/metrics-server-$METRICS_SERVER_CHART_VERSION.tgz
+KEDA_CHART=charts/keda-$KEDA_CHART_VERSION.tgz
+if [[ ! -s $MS_CHART || ! -s $KEDA_CHART ]]; then
+  ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+  aws s3 cp --recursive --quiet "s3://flash-charts-$ACCOUNT/" charts/ 2>/dev/null \
+    && echo "charts from s3://flash-charts-$ACCOUNT" || true
+fi
+if [[ -s $MS_CHART && -s $KEDA_CHART ]]; then
+  ms_src=("$MS_CHART"); keda_src=("$KEDA_CHART")
+else
+  helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null 2>&1 || true
+  helm repo add kedacore https://kedacore.github.io/charts >/dev/null 2>&1 || true
+  retry helm repo update >/dev/null
+  ms_src=(metrics-server/metrics-server --version "$METRICS_SERVER_CHART_VERSION")
+  keda_src=(kedacore/keda --version "$KEDA_CHART_VERSION")
+fi
+retry helm upgrade --install metrics-server "${ms_src[@]}" -n kube-system \
+  -f k8s/helm/metrics-server-values.yaml --wait --timeout 5m
 # A half-failed earlier install leaves a release Helm refuses to upgrade ("has no deployed releases").
 if helm status keda -n keda 2>/dev/null | grep -q "STATUS: failed"; then helm uninstall keda -n keda; fi
-retry helm upgrade --install keda kedacore/keda -n keda --create-namespace \
-  --version "$KEDA_CHART_VERSION" -f k8s/helm/keda-values.yaml --wait --timeout 10m
+retry helm upgrade --install keda "${keda_src[@]}" -n keda --create-namespace \
+  -f k8s/helm/keda-values.yaml --wait --timeout 10m
 
 step "3/5 namespaces and secrets"
 kubectl apply -f k8s/00-namespaces.yaml

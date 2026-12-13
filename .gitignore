@@ -19,3 +19,4 @@ ui/shop/dist/
 ui/shop/.angular/
 ui/shop/public/config.json
 __pycache__/
+charts/

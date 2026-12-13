@@ -4,6 +4,9 @@
 #   git clone https://github.com/krishna010111/flash-sale.git && cd flash-sale
 #   scripts/cloudshell.sh build            build the order-api image, push it to ECR, print its URI
 #   scripts/cloudshell.sh k6 <alb-url> [k6 args...]   run load/shop.js from inside AWS
+#   scripts/cloudshell.sh charts           copy the KEDA + metrics-server Helm charts to S3, for
+#                                          when GitHub downloads time out on your network (deploy.sh
+#                                          picks them up from S3 by itself)
 #
 # Why CloudShell: it sits inside AWS's network, so the ~300 MB of Maven and image layers move at
 # data-centre speed, not over home Wi-Fi (the 13 Dec lab lost 30+ minutes to resets on uploads).
@@ -13,6 +16,9 @@ cd "$(dirname "$0")/.."
 REGION="${AWS_REGION:-us-east-1}"
 REPO=order-api
 K6_VERSION=2.4.0
+HELM_VERSION=v3.22.1
+KEDA_CHART_VERSION=2.21.0
+METRICS_SERVER_CHART_VERSION=3.14.0
 
 build() {
   local account registry tag
@@ -48,8 +54,27 @@ k6run() {
   "$HOME/bin/k6" run -e BASE="$base" "$@" load/shop.js
 }
 
+charts() {
+  local account bucket
+  account=$(aws sts get-caller-identity --query Account --output text)
+  bucket="flash-charts-$account"
+  if [[ ! -x "$HOME/bin/helm" ]]; then
+    mkdir -p "$HOME/bin"
+    curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar xz -C /tmp
+    mv /tmp/linux-amd64/helm "$HOME/bin/helm"
+  fi
+  rm -rf /tmp/charts && mkdir -p /tmp/charts
+  "$HOME/bin/helm" pull metrics-server --repo https://kubernetes-sigs.github.io/metrics-server/ \
+    --version "$METRICS_SERVER_CHART_VERSION" -d /tmp/charts
+  "$HOME/bin/helm" pull keda --repo https://kedacore.github.io/charts --version "$KEDA_CHART_VERSION" -d /tmp/charts
+  aws s3api head-bucket --bucket "$bucket" 2>/dev/null || aws s3 mb "s3://$bucket" --region "$REGION"
+  aws s3 cp --recursive /tmp/charts "s3://$bucket/"
+  echo "charts in s3://$bucket: make deploy on your laptop downloads them from there"
+}
+
 case "${1:-}" in
   build) build ;;
+  charts) charts ;;
   k6) shift; k6run "$@" ;;
   *) sed -n '2,11p' "$0"; exit 1 ;;
 esac
