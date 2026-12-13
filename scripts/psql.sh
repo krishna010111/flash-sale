@@ -10,8 +10,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TF="${TF:-terraform}"
 HOST=$($TF -chdir=infra/20-platform output -raw data_host)
-TTY=(); [[ -t 0 ]] && TTY=(-it)
-exec kubectl run "psql-$RANDOM" --rm "${TTY[@]}" --restart=Never --quiet \
-  --image=postgres:18 --env="PGPASSWORD=$(cat .logs/postgres-password)" \
-  --overrides='{"spec":{"containers":[{"name":"psql","image":"postgres:18","resources":{"limits":{"cpu":"100m","memory":"128Mi"}}}]}}' \
+# The pod's container is named after the pod. A *strategic* merge matches containers by name and
+# only adds the CPU/memory limits; the default (JSON merge) would replace the whole container and
+# drop the psql command. -i is always on: --rm only works while attached.
+NAME="psql-$RANDOM"
+TTY=(-i); [[ -t 0 ]] && TTY=(-it)
+exec kubectl run "$NAME" --rm "${TTY[@]}" --restart=Never --quiet --image=postgres:18 \
+  --env="PGPASSWORD=$(cat .logs/postgres-password)" --override-type=strategic \
+  --overrides="{\"apiVersion\":\"v1\",\"spec\":{\"containers\":[{\"name\":\"$NAME\",\"resources\":{\"limits\":{\"cpu\":\"100m\",\"memory\":\"128Mi\"}}}]}}" \
   -- psql -h "$HOST" -U postgres "$@"

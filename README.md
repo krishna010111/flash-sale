@@ -1,6 +1,6 @@
-# Flash-sale platform — a 3-hour AWS lab
+# Flash-sale platform — a 2-hour AWS lab
 
-A small but real shop, built from empty in one KodeKloud playground session, then pushed until it breaks.
+A small but real shop, built from empty in one KodeKloud playground session (120 minutes of AWS access), then pushed until it breaks.
 Shoppers register, log in, browse 1,000 products and check out against Postgres holding **1,000,000 seeded
 users**, while k6 drives traffic and four simulations show classic production failures.
 
@@ -64,39 +64,45 @@ traffic is.
 | 18 | toolbox | `tail .logs/eks.log` shows Apply complete → `make deploy TAG=<tag>` |
 | 30 | toolbox | `make edge`, wait ~2 min for healthy targets, `curl <alb>/products?limit=3` |
 | 35 | toolbox | `make ui` → open the website URL, register, buy something, see it under My orders |
-| 40 | toolbox | `make ui-local` → http://localhost:8000 → *Staff sign-in* with Cognito |
-| 45–110 | both | the four simulations below; `make watch` in a second toolbox shell |
+| 40 | toolbox | `make ui-local` → http://localhost:8000 → *Staff sign-in* with Cognito; `make totp` prints the MFA code |
+| 45–110 | both | `make workers N=1`, then the four simulations below; `make watch` in a second toolbox shell |
 | 110 | toolbox | write down what you saw; `make down` is optional (the account is wiped) |
 
 kafka-ui: `terraform -chdir=infra/20-platform output kafka_ui_url` (open only to your IP).
 
 ## Simulations
 
-Each one: run the naive version, watch it fail, apply the fix, run again.
+Each one: run the naive version, watch it fail, apply the fix, run again. Run 1, 2 and 4 with the workers
+held at one pod each (`make workers N=1`): otherwise KEDA scales them up under load, and their connection
+pools quietly start simulation 3 in the middle of the others. `make workers N=auto` hands them back to KEDA.
 
 **1. Oversell (lost update).** Product 1 has 100 units. Start in `CHECKOUT_MODE=naive` (read stock, then
 write `stock = read - qty`).
-`scripts/cloudshell.sh k6 <alb-url> -e PRODUCT=1 -e RATE=200 -e MAX_USER=1000000` →
+`scripts/cloudshell.sh k6 <alb-url> -e PRODUCT=1 -e RATE=200` →
 `make psql SQL="SELECT stock FROM inventory WHERE product_id=1; SELECT count(*) FROM orders WHERE product_id=1"`:
 far more than 100 orders. Fix: `make checkout MODE=atomic` (`UPDATE … SET stock = stock - :qty WHERE stock >= :qty`),
-reset stock (`make psql SQL="UPDATE inventory SET stock=100 WHERE product_id=1; DELETE FROM orders WHERE product_id=1"`), rerun: exactly 100.
+reset (`make psql SQL="UPDATE inventory SET stock=100 WHERE product_id=1; DELETE FROM orders WHERE product_id=1"`),
+rerun: exactly 100 orders, the rest get 409.
 
 **2. The 1M-row table.** Login looks users up by email, and there is no index.
 `make psql SQL="EXPLAIN ANALYZE SELECT * FROM users WHERE email='user999999@load.test'"` → Seq Scan, tens of ms;
 k6 with `-e FRESH_LOGIN=1` shows login latency climbing with load. Fix (no downtime, no table lock):
 `make psql SQL="CREATE UNIQUE INDEX CONCURRENTLY idx_users_email ON users(email)"` → Index Scan, ~0.1 ms.
 
-**3. Connection exhaustion.** Postgres allows 50 connections (47 for non-superusers). Every pod opens a Hikari
-pool of 10 and keeps all 10 open. Scale up (`kubectl -n sqs-workers scale deploy/billing-worker --replicas=3`,
-or let KEDA do it under load): the pod that crosses the budget logs
-`FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute` and stays NotReady
-(readiness includes the DB). Count: `make psql SQL="SELECT usename, count(*) FROM pg_stat_activity GROUP BY 1"`.
-Fix: `make pool SIZE=5 IDLE=2`, and do the arithmetic: max pods × pool size < 47.
+**3. Connection exhaustion.** Postgres allows 50 connections, 47 of them for non-superusers. Every pod opens a
+Hikari pool of 10 and keeps all 10 open. `make crowd` holds 2 api + 3 billing + 1 analytics pods: 60 wanted, 47
+available. The 5th pool to start fills only partly (it logs
+`FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute` but stays Ready); the
+6th gets none and stays NotReady (readiness includes the DB). Count:
+`make psql SQL="SELECT usename, count(*) FROM pg_stat_activity GROUP BY 1"` (the psql pod itself uses a
+superuser slot). Fix: `make pool SIZE=5 IDLE=2` → 6 × 5 = 30. The rule: max pods × pool size < connections.
+Afterwards: `make workers N=1` and `kubectl -n api patch hpa order-api -p '{"spec":{"minReplicas":1}}'`.
 
 **4. Login is CPU.** `-e FRESH_LOGIN=1 -e MAX_USER=10000` makes every request a cost-10 bcrypt check:
 watch `kubectl top pods -n api` hit the 250m limit, the HPA add a second pod, and latency still rise.
-Fix: reuse tokens (drop `FRESH_LOGIN`, each virtual user logs in once) — the same reason real apps
-issue tokens instead of sending passwords on every call. Kong's rate limit (`make edge RATE=20`) is the other lever.
+Fix: reuse tokens (drop `FRESH_LOGIN`; each virtual user logs in once), the same reason real apps
+issue tokens instead of sending passwords on every call. Kong's rate limit is the other lever:
+`make edge RATE=20` (re-creates the 3 Kong instances, ~3–5 min), then the same k6 run gets 429s instead of slow 200s.
 
 ## Playground rules this repo works around
 
@@ -109,6 +115,7 @@ Cognito redirects only to `https://` or `http://localhost`, so staff login runs 
 ## Known lab shortcuts (what a real system would do instead)
 
 * Pods and KEDA use the lab user's access keys from a Secret → IRSA / Pod Identity roles per service account.
+* The DB passwords are in Terraform state and the data box's user data → Secrets Manager, fetched at boot.
 * One Postgres, Kafka broker and Redis on one box, no replicas, no backups → RDS Multi-AZ, MSK, ElastiCache.
 * Events are published after the DB commit, best effort → transactional outbox.
 * `analytics-worker` adds units non-idempotently, so a redelivery double-counts → store processed event IDs.

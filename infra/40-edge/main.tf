@@ -59,6 +59,11 @@ data "aws_vpc" "default" {
 }
 
 data "aws_subnets" "default" {
+  # us-east-1e has no t3 instances ("not supported in us-east-1e"); same AZs as infra/10-eks.
+  filter {
+    name   = "availability-zone"
+    values = ["us-east-1a", "us-east-1b", "us-east-1c"]
+  }
   filter {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
@@ -143,6 +148,7 @@ resource "aws_instance" "kong" {
 
   user_data = templatefile("${path.module}/kong.sh.tftpl", {
     kong_config = file(var.kong_config_file)
+    vpc_cidr    = data.aws_vpc.default.cidr_block
   })
   user_data_replace_on_change = true
 

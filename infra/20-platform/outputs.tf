@@ -29,3 +29,8 @@ output "data_instance_id" {
 output "kafka_ui_url" {
   value = var.admin_cidr == "" ? "(set admin_cidr to open kafka-ui)" : "http://${aws_instance.data.public_ip}:8080"
 }
+
+output "vpc_cidr" {
+  description = "Only addresses inside the VPC may reach order-api's NLB (k8s/10-api.yaml)"
+  value       = data.aws_vpc.default.cidr_block
+}

@@ -15,7 +15,7 @@ ARG AWSCLI_VERSION=2.40.3
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip git make jq maven python3 python3-venv less groff bash-completion \
-      gettext-base openssl postgresql-client xz-utils \
+      gettext-base openssl postgresql-client xz-utils procps \
  && rm -rf /var/lib/apt/lists/*
 
 # AWS CLI v2 (its zip names architectures x86_64 / aarch64)

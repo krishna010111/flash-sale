@@ -3,7 +3,9 @@ import { check } from 'k6';
 
 export const options = {
   scenarios: { shop: { executor: 'constant-arrival-rate', rate: Number(__ENV.RATE || 100),
-    timeUnit: '1s', duration: '1m', preAllocatedVUs: 100 } },
+    timeUnit: '1s', duration: __ENV.DURATION || '1m',
+    // A cost-10 login at 250m CPU takes 300 ms+: k6 needs enough VUs to keep the rate while waiting.
+    preAllocatedVUs: 200, maxVUs: 600 } },
 };
 const BASE = __ENV.BASE;                       // http://<alb-dns>
 const JSON_H = { 'Content-Type': 'application/json' };

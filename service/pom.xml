@@ -139,9 +139,12 @@
                     <container>
                         <user>10001</user>
                         <ports><port>8080</port></ports>
-                        <!-- 70% of the 512 Mi pod limit for the heap; SerialGC: one core, small heap. -->
+                        <!-- Heap = 60% of the 512 Mi pod limit (~307 Mi); the rest is metaspace (capped),
+                             code cache, thread stacks and the Kafka/AWS/Tomcat buffers. At 70% a busy pod
+                             gets OOMKilled. SerialGC: one core, small heap. -->
                         <jvmFlags>
-                            <jvmFlag>-XX:MaxRAMPercentage=70</jvmFlag>
+                            <jvmFlag>-XX:MaxRAMPercentage=60</jvmFlag>
+                            <jvmFlag>-XX:MaxMetaspaceSize=128m</jvmFlag>
                             <jvmFlag>-XX:+UseSerialGC</jvmFlag>
                         </jvmFlags>
                     </container>

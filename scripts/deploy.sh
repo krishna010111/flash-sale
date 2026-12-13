@@ -57,10 +57,18 @@ export DB_URL="jdbc:postgresql://$(out 20-platform data_host):5432/postgres"
 export KAFKA_BOOTSTRAP="$(out 20-platform data_host):9092"
 export SNS_TOPIC_ARN="$(out 20-platform sns_topic_arn)"
 export BILLING_QUEUE_URL="$(out 20-platform billing_queue_url)"
+export VPC_CIDR="$(out 20-platform vpc_cidr)"
+# Cognito is optional at deploy time: without `make auth` first, staff tokens are simply refused.
+export COGNITO_ISSUER="$(out 30-auth issuer 2>/dev/null || true)"; COGNITO_ISSUER="${COGNITO_ISSUER:-none}"
 export CHECKOUT_MODE="${CHECKOUT_MODE:-naive}" DB_POOL_SIZE="${DB_POOL_SIZE:-10}" DB_POOL_MIN_IDLE="${DB_POOL_MIN_IDLE:-10}"
 for f in k8s/10-api.yaml k8s/20-billing.yaml k8s/30-analytics.yaml; do
   scripts/subst.py "$f" | kubectl apply -f -
 done
+# Temporary (STS) lab keys also need the session token, or KEDA's SQS scaler gets 403s.
+if [[ -n "${AWS_SESSION_TOKEN:-}" ]]; then
+  kubectl -n sqs-workers patch triggerauthentication aws-keys --type=json -p \
+    '[{"op":"add","path":"/spec/secretTargetRef/-","value":{"parameter":"awsSessionToken","name":"app-secrets","key":"AWS_SESSION_TOKEN"}}]'
+fi
 # Secrets don't restart pods by themselves: roll order-api so new keys/passwords take effect.
 kubectl -n api rollout restart deploy/order-api >/dev/null
 kubectl -n api rollout status deploy/order-api --timeout=5m

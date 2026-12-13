@@ -1,9 +1,21 @@
 package dev.flashsale.auth;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
+import com.nimbusds.jose.proc.JWSVerificationKeySelector;
+import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.nimbusds.jwt.proc.ConfigurableJWTProcessor;
+import com.nimbusds.jwt.proc.DefaultJWTClaimsVerifier;
+import com.nimbusds.jwt.proc.DefaultJWTProcessor;
+import java.net.MalformedURLException;
+import java.net.URI;
 import java.text.ParseException;
+import java.util.Date;
 import java.util.List;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,23 +25,35 @@ import org.springframework.web.server.ResponseStatusException;
 /**
  * Turns the Authorization header into a users.id.
  *
- * Kong has already verified the signature and expiry before the request gets here. This class
- * adds defence in depth: it accepts ACCESS tokens only, re-verifies our own tokens' signature, and
- * maps a Cognito user (identified by its "sub") to a row in users so orders can reference it.
- * Cognito tokens are not re-verified here: that would need Cognito's JWKS; Kong does it.
+ * Kong has already verified the signature and expiry, but Kong is not the only way in: anything
+ * that reaches the pod directly (a NodePort, another pod) skips it. So this class verifies again:
+ * our own tokens with our access key, Cognito tokens against the pool's JWKS (fetched once and
+ * cached), the expiry of both, and ACCESS tokens only. It then maps a Cognito user (its "sub")
+ * to a row in users so orders can reference it.
  */
 @Component
 @Profile("api")
 public class CallerResolver {
 
-    private static final String COGNITO_ISSUER_PREFIX = "https://cognito-idp.";
-
     private final TokenService tokens;
     private final JdbcClient db;
+    private final String cognitoIssuer;                       // "" = Cognito tokens are refused
+    private final ConfigurableJWTProcessor<SecurityContext> cognito;
 
-    public CallerResolver(TokenService tokens, JdbcClient db) {
+    public CallerResolver(TokenService tokens, JdbcClient db,
+                          @Value("${app.cognito-issuer:}") String cognitoIssuer) throws MalformedURLException {
         this.tokens = tokens;
         this.db = db;
+        this.cognitoIssuer = cognitoIssuer.startsWith("https://") ? cognitoIssuer : "";
+        this.cognito = new DefaultJWTProcessor<>();
+        if (!this.cognitoIssuer.isEmpty()) {
+            var keys = JWKSourceBuilder.create(URI.create(this.cognitoIssuer + "/.well-known/jwks.json").toURL()).build();
+            cognito.setJWSKeySelector(new JWSVerificationKeySelector<>(JWSAlgorithm.RS256, keys));
+            // Checks exp/nbf, the exact issuer, and that it is an access token.
+            cognito.setJWTClaimsSetVerifier(new DefaultJWTClaimsVerifier<>(
+                    new JWTClaimsSet.Builder().issuer(this.cognitoIssuer).claim("token_use", "access").build(),
+                    Set.of("sub", "exp")));
+        }
     }
 
     public long userId(String authorization) {
@@ -53,14 +77,22 @@ public class CallerResolver {
             if (!tokens.verifyOwnAccessToken(jwt)) {
                 throw unauthorized("bad signature");
             }
+            Date exp = claims.getExpirationTime();
+            if (exp == null || !exp.after(new Date())) {
+                throw unauthorized("token expired");
+            }
             try {
                 return Long.parseLong(claims.getSubject());
             } catch (NumberFormatException e) {
                 throw unauthorized("bad subject");
             }
         }
-        if (iss != null && iss.startsWith(COGNITO_ISSUER_PREFIX)) {
-            return cognitoUser(claims);
+        if (!cognitoIssuer.isEmpty() && cognitoIssuer.equals(iss)) {
+            try {
+                return cognitoUser(cognito.process(jwt, null));
+            } catch (Exception e) {
+                throw unauthorized("Cognito token rejected: " + e.getMessage());
+            }
         }
         throw unauthorized("unknown issuer");
     }

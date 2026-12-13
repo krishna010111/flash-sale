@@ -6,14 +6,19 @@
 #   Redis 8.10   shared counters for Kong's rate limiting across the 3 Kong nodes
 # then loads the schema and the 1M-user seed. Progress: /var/log/cloud-init-output.log, and the
 # last lines reach the EC2 console output (`make data-status`).
-set -euxo pipefail
+# No -x: tracing would print the DB passwords to the serial console, which `make data-status` reads.
+set -euo pipefail
+step() { echo "FLASHSALE $(date +%H:%M:%S) $*" | tee /dev/console; }
+trap 'step "ERROR at line $LINENO (see /var/log/cloud-init-output.log)"' ERR
 
+step "installing docker"
 dnf install -y docker
 systemctl enable --now docker
 
 TOKEN=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
 IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/local-ipv4)
 
+step "starting kafka, kafka-ui, postgres, redis"
 # Kafka advertises its private IP: pods reach it via data.flashsale.internal, which resolves to
 # that IP, and the client then reconnects to the advertised address.
 docker run -d --name kafka --restart unless-stopped -p 9092:9092 \
@@ -62,6 +67,7 @@ ${seed_sql}
 SQL
 
 if [ ! -f /var/local/flashsale-seeded ]; then
+  step "loading schema and seeding 1M users (~1-3 min)"
   docker exec -i pg psql -U postgres -v ON_ERROR_STOP=1 -v shop_password='${shop_password}' < /opt/flashsale/schema.sql
   docker exec -i pg psql -U postgres -v ON_ERROR_STOP=1 < /opt/flashsale/seed.sql
   touch /var/local/flashsale-seeded

@@ -36,6 +36,7 @@ spec:
             - { name: DB_POOL_MIN_IDLE, value: "${DB_POOL_MIN_IDLE}" }
             - { name: JWT_ACCESS_KEY, value: /keys/access.pem }
             - { name: JWT_ID_KEY, value: /keys/id.pem }
+            - { name: COGNITO_ISSUER, value: "${COGNITO_ISSUER}" }   # "none" = refuse Cognito tokens
           # DB_PASSWORD and the lab's AWS keys (naive: they can do anything the lab user can;
           # IRSA would give this pod its own narrow role).
           envFrom:
@@ -72,6 +73,9 @@ metadata:
     service.beta.kubernetes.io/aws-load-balancer-internal: "true"
 spec:
   type: LoadBalancer
+  # Without this the controller opens the NodePort to 0.0.0.0/0 on the nodes' security group, and the
+  # nodes have public IPs: anyone could skip Kong (and its JWT check and rate limit).
+  loadBalancerSourceRanges: ["${VPC_CIDR}"]
   selector: { app: order-api }
   ports:
     - { port: 80, targetPort: 8080 }

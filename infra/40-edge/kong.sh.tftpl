@@ -12,6 +12,8 @@ KONG
 #   data.flashsale.internal (private zone) resolve.
 # TRUSTED_IPS + REAL_IP_HEADER: behind the ALB every request comes from the ALB's IP; this makes
 #   Kong use the client's IP from X-Forwarded-For (what rate limiting "by ip" should count).
+#   Trust only the VPC (the ALB): with 0.0.0.0/0, recursive lookup would take the LEFTMOST entry,
+#   which the client writes itself, so anyone could dodge the rate limit with a fake header.
 # One worker process: a t2.small has one vCPU.
 docker run -d --name kong --restart unless-stopped --network host \
   -v /opt/kong:/kong:ro \
@@ -20,7 +22,7 @@ docker run -d --name kong --restart unless-stopped --network host \
   -e KONG_PROXY_LISTEN=0.0.0.0:8000 \
   -e KONG_STATUS_LISTEN=0.0.0.0:8100 \
   -e KONG_ADMIN_LISTEN=127.0.0.1:8001 \
-  -e KONG_TRUSTED_IPS=0.0.0.0/0,::/0 \
+  -e KONG_TRUSTED_IPS=${vpc_cidr} \
   -e KONG_REAL_IP_HEADER=X-Forwarded-For \
   -e KONG_REAL_IP_RECURSIVE=on \
   -e KONG_NGINX_WORKER_PROCESSES=1 \

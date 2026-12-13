@@ -63,3 +63,5 @@ app:
   analytics-delay-ms: ${ANALYTICS_DELAY_MS:0}
   # bcrypt cost for NEW registrations. Seeded users carry their own cost in the hash.
   bcrypt-cost: ${BCRYPT_COST:10}
+  # Exact Cognito issuer URL whose access tokens are accepted; empty = Cognito tokens are refused.
+  cognito-issuer: ${COGNITO_ISSUER:}
