@@ -16,6 +16,8 @@ KEDA_CHART_VERSION=2.21.0
 METRICS_SERVER_CHART_VERSION=3.14.0
 
 out() { $TF -chdir="infra/$1" output -raw "$2"; }
+# Chart downloads (GitHub release assets) time out or reset on some home networks: try 5 times.
+retry() { local n; for n in 1 2 3 4 5; do "$@" && return 0; echo "   attempt $n failed; retrying in 10 s"; sleep 10; done; return 1; }
 step() { echo; echo ">> $*"; }
 
 : "${IMAGE:?set IMAGE (make deploy sets it from the ECR registry and git commit)}"
@@ -30,12 +32,12 @@ kubectl get nodes -o wide
 step "2/5 metrics-server $METRICS_SERVER_CHART_VERSION and KEDA $KEDA_CHART_VERSION"
 helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null 2>&1 || true
 helm repo add kedacore https://kedacore.github.io/charts >/dev/null 2>&1 || true
-helm repo update >/dev/null
-helm upgrade --install metrics-server metrics-server/metrics-server -n kube-system \
+retry helm repo update >/dev/null
+retry helm upgrade --install metrics-server metrics-server/metrics-server -n kube-system \
   --version "$METRICS_SERVER_CHART_VERSION" -f k8s/helm/metrics-server-values.yaml --wait --timeout 5m
 # A half-failed earlier install leaves a release Helm refuses to upgrade ("has no deployed releases").
 if helm status keda -n keda 2>/dev/null | grep -q "STATUS: failed"; then helm uninstall keda -n keda; fi
-helm upgrade --install keda kedacore/keda -n keda --create-namespace \
+retry helm upgrade --install keda kedacore/keda -n keda --create-namespace \
   --version "$KEDA_CHART_VERSION" -f k8s/helm/keda-values.yaml --wait --timeout 10m
 
 step "3/5 namespaces and secrets"
